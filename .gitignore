@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+feed/
+build.log
+model/cache/
