@@ -423,4 +423,5 @@ def build(args):
 
 
 if __name__ == "__main__":
-    main()
+    import softfail
+    softfail.run(main, keep=[STATE], marker=STATE / "source_down.json")
