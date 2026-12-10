@@ -302,9 +302,30 @@ def fold_targets(items):
                 if weaker["target"] not in used and _same_cases(it, weaker):
                     also.append(E.TARGETS[weaker["target"]][0].lower())
                     used.add(weaker["target"])
-            out.append({**it, "also": also})
+            # 2026-12-10 (Chris, same fix as nfl-playoff-web): drop cases that
+            # already clinch a stronger target shown above and point to it.
+            stronger = [c for c in clinches[:i] if c["target"] not in used]
+            kept, via = [], []
+            for case in it["cases"]:
+                hit = next((c["target"] for c in stronger
+                            if any(_case_implies(it, case, c, cc) for cc in c["cases"])), None)
+                if hit is None:
+                    kept.append(case)
+                elif hit not in via:
+                    via.append(hit)
+            if via and kept:
+                it = {**it, "cases": kept}
+            else:
+                via = []
+            out.append({**it, "also": also, "also_via": via})
         out.extend({**it, "also": []} for it in its if not it["is_clinch"])
     return out
+
+
+def _case_implies(sc_a, case_a, sc_b, case_b):
+    """True when every result set meeting case_a also meets case_b."""
+    a = {sc_a["games"][i]: set(c) for i, c in case_a.items()}
+    return all(sc_b["games"][j] in a and a[sc_b["games"][j]] <= set(c) for j, c in case_b.items())
 
 
 def _same_cases(a, b):
@@ -596,7 +617,8 @@ def render_team_scenarios(data):
                 label = f"{E.DIVISIONS[info['div']][1]} Title"
             if s["also"]:
                 label += " (and " + ", ".join(s["also"]) + ")"
-            cases = [render_case(case, s, by_id, teams, rows) for case in s["cases"]]
+            cases = [render_case(case, s, by_id, teams, rows, loose, kind)
+                     for case, loose, kind in merge_ot_cases(s["cases"])]
             body = cases[0] if len(cases) == 1 else (
                 '<ul class="case-list">' + "".join(f"<li>Case {i}: {c}</li>" for i, c in enumerate(cases, 1)) + "</ul>")
             pct = s["chance"] * 100
@@ -631,9 +653,62 @@ def _as_subject(cond, subject_is_home):
     return frozenset(m[c] for c in cond)
 
 
-def render_case(case, s, by_id, teams, rows):
+OT_NOTES = {   # how the one loosened game may differ, per merge kind
+    "same": "can go to overtime or a shootout instead, as long as the same team wins",
+    "any": "can go to overtime or a shootout instead, whoever wins",
+}
+
+
+def _ot_kind(strict, extra):
+    """'same': strict is one side's regulation win, extra is that side's
+    OT/SO win. 'any': strict is one side's win, extra is the other side's
+    OT/SO win (so the game just has to reach OT). Else None."""
+    side = extra[0]
+    other = "A" if side == "H" else "H"
+    if extra[1] == "O" and strict == {side + "R"}:
+        return "same"
+    if extra[1] == "O" and strict == {other + "R", other + "O"}:
+        return "any"
+    return None
+
+
+def merge_ot_cases(cases):
+    """Hockey's version of nfl-playoff-web's tie merge (Chris 2026-12-10):
+    cases with the same conditions that differ only in which one game may
+    also go to OT/SO become one case with a note. Returns
+    [(case, {idx: extra outcome}, kind)]."""
+    cases = [{i: frozenset(c) for i, c in case.items()} for case in cases]
+    groups = {}
+    for n, case in enumerate(cases):
+        for g, c in case.items():
+            for o in c:
+                kind = _ot_kind(c - {o}, o)
+                if kind:
+                    core = frozenset({**case, g: c - {o}}.items())
+                    groups.setdefault((core, kind), {})[g] = (n, o)
+    used, merged_at = set(), {}
+    for (core, kind), members in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        idxs = {n for n, _ in members.values()}
+        if len(members) < 2 or used & idxs:
+            continue
+        core_case = dict(core)
+        idxs |= {n for n, c in enumerate(cases) if c == core_case}
+        used |= idxs
+        merged_at[min(idxs)] = (core_case, {g: o for g, (_, o) in members.items()}, kind)
+    out = []
+    for n, case in enumerate(cases):
+        if n in merged_at:
+            out.append(merged_at[n])
+        elif n not in used:
+            out.append((case, {}, None))
+    return out
+
+
+def render_case(case, s, by_id, teams, rows, loose=None, kind=None):
+    loose = loose or {}
     x = s["team"]
     clauses = []
+    loose_clauses = []
 
     def plays(i):
         g = by_id[s["games"][i]]
@@ -659,9 +734,16 @@ def render_case(case, s, by_id, teams, rows):
         code = outcome_code(g)
         if code is not None:
             met = code in cond
+            if idx in loose and code == loose[idx]:
+                # only one game in the group may use its overtime allowance
+                used_extra = sum(outcome_code(by_id[s["games"][j]]) == o for j, o in loose.items())
+                met = used_extra == 1
             cls = ("cond-met" if met else "cond-failed") if s["is_clinch"] else ("cond-met-elim" if met else "cond-failed-elim")
             text = f'<span class="cond {cls}">{text}</span>'
-        clauses.append(text)
+        (loose_clauses if idx in loose else clauses).append(text)
+    if loose_clauses:
+        which = "either one" if len(loose_clauses) == 2 else f"any one of those {len(loose_clauses)}"
+        clauses.append(", ".join(loose_clauses[:-1]) + " and " + loose_clauses[-1] + f" ({which} {OT_NOTES[kind]})")
     return ", and<br>".join(clauses)
 
 
