@@ -46,11 +46,11 @@ jobs:
           git commit -q -m "Feed $(date '+%Y-%m-%d %H:%M %Z')"
           for i in 1 2 3; do git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" feed && exit 0; sleep 10; done
           exit 1
-      - name: Save run state (last game states, last morning build)
+      - name: Save run state (last game states, last morning build, model baselines and puck-drop odds)
         run: |
           git config user.name "nhl-playoff-picture-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add model/state
+          git add model/state model/nhl-predictor
           if ! git diff --cached --quiet; then
             git commit -q -m "State $(date '+%Y-%m-%d %H:%M %Z')"
             for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 5; done
