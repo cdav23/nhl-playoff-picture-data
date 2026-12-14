@@ -16,6 +16,7 @@ build after 6 AM Eastern hasn't happened yet (--force always builds).
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import sys
@@ -103,10 +104,23 @@ def write_state(g):
     (STATE / "gate.json").write_text(json.dumps(g, indent=1), encoding="utf-8")
 
 
+def input_key(day, season):
+    """Fingerprint of the inputs that change between games (betting lines,
+    MoneyPuck), the same ones the web app rebuilds on. None if a source is down,
+    so an outage never forces a build without it."""
+    try:
+        D = load("np_gate", "nhl-predictor", "server.py").D
+        data = {"lines": sorted(D.fetch_lines(day, E.fetch_teams(day)).items()), "mp": D.fetch_moneypuck(int(str(season)[:4]))}
+    except Exception as e:
+        print("input check skipped:", e)
+        return None
+    return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def gate(force):
     """(build?, reason, gate state to save)."""
     day = E.eastern_today()
-    _, start, end, _ = E.fetch_season_info()
+    season, start, end, _ = E.fetch_season_info()
     sb = E.http_json(f"/score/{day}")
     states = {str(x["id"]): x.get("gameState", "FUT") for x in sb.get("games", []) if x.get("gameType") == 2}
     try:
@@ -118,6 +132,8 @@ def gate(force):
         return True, "forced", new
     if not start or not end or day < start or day > end:
         return False, "not regular season", new
+    key = input_key(day, season)
+    new["inputs"] = key or saved.get("inputs")
     if any(v in ("LIVE", "CRIT") for v in states.values()):
         return True, "game live", new
     old = saved.get("states", {})
@@ -126,6 +142,8 @@ def gate(force):
         return True, f"{len(changed)} game(s) changed state", new
     if saved.get("last_full") != day and time.localtime().tm_hour >= MORNING_HOUR:
         return True, "morning build", new
+    if key and saved.get("inputs") and key != saved["inputs"]:
+        return True, "lines or MoneyPuck changed", new
     return False, "nothing new", new
 
 
