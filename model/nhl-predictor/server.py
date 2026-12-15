@@ -27,7 +27,7 @@ PORT = 8943
 LIVE_POLL = 60             # tonight's scores
 FULL_POLL = 30 * 60        # whole schedule
 LINES_POLL = 10 * 60       # betting lines
-SLOW_POLL = 6 * 3600       # MoneyPuck, Sagarin
+SLOW_POLL = 30 * 60        # MoneyPuck (feeds the ratings) and Sagarin
 SIMS = 5000
 PAGE_REFRESH = 60
 RARE_UPSET = 0.05          # below this upset chance the "if the underdog wins" seasons are too few
@@ -1088,8 +1088,13 @@ document.getElementById('theme-toggle').addEventListener('click', function() {{
   applyTheme((document.documentElement.getAttribute('data-theme') || 'light') === 'dark' ? 'light' : 'dark'); }});
 var saved = null; try {{ saved = localStorage.getItem('nhlPredTheme'); }} catch (e) {{}}
 applyTheme(saved || 'dark');
-(function() {{ var r = {refresh}; var el = document.getElementById('countdown');
-  setInterval(function() {{ r = Math.max(0, r - 1); el.textContent = r + 's'; if (r === 0) location.reload(); }}, 1000); }})();
+(function() {{ var R = {refresh}; var el = document.getElementById('countdown'); var K = 'refreshAt';
+  // one refresh time per app, kept in the browser, so changing tabs doesn't restart the count
+  var at = 0; try {{ at = +localStorage.getItem(K) || 0; }} catch (e) {{}}
+  var now = Date.now(); if (at <= now || at > now + R * 1000) {{ at = now + R * 1000; try {{ localStorage.setItem(K, at); }} catch (e) {{}} }}
+  function tick() {{ var s = Math.max(0, Math.ceil((at - Date.now()) / 1000)); if (el) el.textContent = s + 's';
+    if (s === 0) {{ try {{ localStorage.setItem(K, Date.now() + R * 1000); }} catch (e) {{}} location.reload(); }} }}
+  tick(); setInterval(tick, 1000); }})();
 </script></body></html>"""
 
 
@@ -1115,11 +1120,14 @@ def ratings_json():
     """Read-only for other local apps (Best Bets): net ratings in goals per game
     (MoneyPuck xG + Sagarin + results), home edge, league goals average, and
     team info (NHL abbreviations) for matching by name."""
-    v, updated, _, _ = state.snapshot()
+    v, updated, error, checked = state.snapshot()
     if v is None:
         return {"ready": False}
+    sim = v["sim"]
     return {"ready": True, "updated": updated.isoformat() if updated else None, "ratings": v["ratings"],
-            "home": v["home"], "mu": v.get("mu"), "teams": v.get("teams", {})}
+            "home": v["home"], "mu": v.get("mu"), "teams": v.get("teams", {}),
+            "checked": checked.isoformat() if checked else None, "error": error,
+            "odds": {t: [round(sim[k][t], 2) for k in ("make", "div", "top", "pres")] for t in sim["make"]}}
 
 
 class Handler(BaseHTTPRequestHandler):

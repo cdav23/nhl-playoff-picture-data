@@ -94,7 +94,10 @@ def fetch_teams(on_date):
 
 def parse_game(g):
     state = g.get("gameState", "FUT")
-    tv = [b.get("network") for b in g.get("tvBroadcasts", []) if b.get("market") == "N"]
+    # US channels: the national one if there is one, else both teams' local channels
+    us = [b for b in g.get("tvBroadcasts", []) if b.get("countryCode") == "US" and (b.get("network") or "").strip()]
+    tv = [b["network"].strip() for b in us if b.get("market") == "N"] or \
+         list(dict.fromkeys(b["network"].strip() for m in ("H", "A") for b in us if b.get("market") == m))
     return {
         "id": g["id"],
         "date": g.get("gameDate"),

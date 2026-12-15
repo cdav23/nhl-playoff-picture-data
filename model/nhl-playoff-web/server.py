@@ -302,7 +302,7 @@ def fold_targets(items):
                 if weaker["target"] not in used and _same_cases(it, weaker):
                     also.append(E.TARGETS[weaker["target"]][0].lower())
                     used.add(weaker["target"])
-            # 2026-12-10 (Chris, same fix as nfl-playoff-web): drop cases that
+            # Same fix as nfl-playoff-web: drop cases that
             # already clinch a stronger target shown above and point to it.
             stronger = [c for c in clinches[:i] if c["target"] not in used]
             kept, via = [], []
@@ -673,7 +673,7 @@ def _ot_kind(strict, extra):
 
 
 def merge_ot_cases(cases):
-    """Hockey's version of nfl-playoff-web's tie merge (Chris 2026-12-10):
+    """Hockey's version of nfl-playoff-web's tie merge:
     cases with the same conditions that differ only in which one game may
     also go to OT/SO become one case with a note. Returns
     [(case, {idx: extra outcome}, kind)]."""
@@ -867,7 +867,6 @@ PAGE_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="{refresh}">
 <title>NHL Playoff Picture</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1044,11 +1043,13 @@ document.getElementById('theme-toggle').addEventListener('click', function() {{
   applyTheme(current === 'dark' ? 'light' : 'dark');
 }});
 applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
-(function() {{
-  var remaining = {refresh};
-  var el = document.getElementById('countdown');
-  setInterval(function() {{ remaining = Math.max(0, remaining - 1); el.textContent = remaining + 's'; }}, 1000);
-}})();
+(function() {{ var R = {refresh}; var el = document.getElementById('countdown'); var K = 'refreshAt';
+  // one refresh time per app, kept in the browser, so changing tabs doesn't restart the count
+  var at = 0; try {{ at = +localStorage.getItem(K) || 0; }} catch (e) {{}}
+  var now = Date.now(); if (at <= now || at > now + R * 1000) {{ at = now + R * 1000; try {{ localStorage.setItem(K, at); }} catch (e) {{}} }}
+  function tick() {{ var s = Math.max(0, Math.ceil((at - Date.now()) / 1000)); if (el) el.textContent = s + 's';
+    if (s === 0) {{ try {{ localStorage.setItem(K, Date.now() + R * 1000); }} catch (e) {{}} location.reload(); }} }}
+  tick(); setInterval(tick, 1000); }})();
 </script>
 </body>
 </html>
