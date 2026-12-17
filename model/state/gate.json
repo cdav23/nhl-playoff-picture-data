@@ -1,10 +1,10 @@
 {
  "states": {
   "2026020547": "OFF",
-  "2026020548": "LIVE",
-  "2026020549": "LIVE",
+  "2026020548": "FINAL",
+  "2026020549": "FINAL",
   "2026020550": "LIVE"
  },
  "last_full": "2026-12-16",
- "inputs": "028d54d491251676a8c76dae36090baadd9abbce"
+ "inputs": "b28070faff93c47aa33fec6086411cde933c3d1a"
 }
