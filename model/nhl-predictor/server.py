@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 import nhl_data as D
 import nhl_sim as S
+import viewcodec as VC
 
 NE = D.NE
 PORT = 8943
@@ -29,6 +30,12 @@ FULL_POLL = 30 * 60        # whole schedule
 LINES_POLL = 10 * 60       # betting lines
 SLOW_POLL = 30 * 60        # MoneyPuck (feeds the ratings) and Sagarin
 SIMS = 10000
+# The simulations run on GitHub (nhl-playoff-picture-data, every 5 minutes) and
+# this app shows them. If GitHub hasn't checked in for REMOTE_STALE, this PC
+# simulates on its own until it does.
+REMOTE = True
+REMOTE_STALE = 30 * 60
+VC.REPO = "cdav23/nhl-playoff-picture-data"
 PAGE_REFRESH = 60
 RARE_UPSET = 0.05          # below this upset chance the "if the underdog wins" seasons are too few
 MIN_SWING = 0.5
@@ -48,12 +55,15 @@ class State:
         self.updated = None
         self.checked = None
         self.error = None
+        self.source = None
 
-    def store(self, view=None, error=None):
+    def store(self, view=None, error=None, when=None, source=None):
         with self.lock:
             if view is not None:
                 self.view = view
-                self.updated = datetime.now()
+                if source is not None:
+                    self.updated = when or datetime.now()
+                    self.source = source
             self.checked = datetime.now()
             self.error = error
 
@@ -73,7 +83,29 @@ def load_json(path, default):
 
 # ---------- the model run ----------
 
-_pregame = {"make": None, "pending": set()}
+PREGAME_FILE = Path(__file__).resolve().parent / "data" / "pregame.json"
+
+
+def _load_pregame():
+    """The last run's pregame odds, so puck-drop snapshots survive a restart
+    (and the GitHub build, a fresh process every run)."""
+    try:
+        p = json.loads(PREGAME_FILE.read_text(encoding="utf-8"))
+        p["pending"] = set(p.get("pending") or [])
+        return p
+    except (OSError, ValueError):
+        return {"make": None, "pending": set()}
+
+
+def _save_pregame():
+    try:
+        PREGAME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PREGAME_FILE.write_text(json.dumps(dict(_pregame, pending=sorted(_pregame["pending"]))), encoding="utf-8")
+    except OSError:
+        traceback.print_exc()
+
+
+_pregame = _load_pregame()
 
 
 def record_puck_drops(games, make):
@@ -220,6 +252,7 @@ def build_view(src):
         dm = _moves(sw, sim["div"], teams, "div_if_home", "div_if_away")
         if dm:
             _pregame["div"][str(sg["game"]["id"])] = [[t, round(n, 1), round(ih, 1), round(ia, 1), bool(ok)] for t, _d, n, ih, ia, ok in dm]
+    _save_pregame()
     recs = NE.Records(teams, games)
     snap = NE.snapshot(recs, teams)
     labels = {}
@@ -261,11 +294,72 @@ def merge_live(games, board):
     return live
 
 
+class Remote:
+    """The latest view GitHub published, and whether GitHub is keeping up."""
+    def __init__(self):
+        self.sha, self.view, self.alive_at, self.asked = None, None, None, 0.0
+
+    def refresh(self):
+        if time.time() - self.asked > 5 * 60:
+            # the last run that finished cleanly, built or skipped (GitHub's API allows 60 calls an hour)
+            self.asked = time.time()
+            ran = VC.last_good_run()
+            if ran:
+                self.alive_at = ran
+        sha = VC.heads().get("feed")
+        if sha and sha != self.sha:
+            status = json.loads(VC.at(sha, "status.json"))
+            info = (status.get("views") or {}).get("nhl")
+            if info and (self.view or (None, None))[1] != info["built"]:
+                self.view = (VC.loads(VC.at(sha, "view_nhl.json.gz")), info["built"])
+            if "nhl" in (status.get("picks") or []):
+                take_picks(json.loads(VC.at(sha, "picks.json")))
+            self.sha = sha
+
+    def alive(self):
+        if self.alive_at is None:
+            return False
+        return (datetime.now(timezone.utc) - self.alive_at).total_seconds() < REMOTE_STALE
+
+
+remote = Remote()
+
+
+def take_picks(theirs):
+    """GitHub keeps the Track Record log; games only this PC logged (while
+    covering for GitHub) are kept too."""
+    mine = load_json(PICKS_FILE, {})
+    merged = dict(theirs)
+    for k, e in mine.items():
+        if k not in merged:
+            merged[k] = e
+        elif "hs" in e and "hs" not in merged[k]:
+            merged[k] = dict(merged[k], hs=e["hs"], **{"as": e["as"]})
+    if merged != mine:
+        PICKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PICKS_FILE.write_text(json.dumps(merged), encoding="utf-8")
+
+
+def with_scores(v, src):
+    """GitHub's model with this PC's latest scores (checked every minute)."""
+    games = src["games"]
+    by_id = {g["id"]: g for g in games}
+    swings = [dict(s, game=by_id.get(s["game"]["id"], s["game"])) for s in v["swings"]]
+    return dict(v, games=games, live=src["live"], tonight=[g for g in games if g["date"] == src["today"]],
+                swings=swings, rec=NE.Records(v["teams"], games))
+
+
 def poll_loop():
     src = {}
     last = {"full": 0.0, "lines": 0.0, "slow": 0.0}
     last_key = None
+    shown = None
     while True:
+        if REMOTE:
+            try:
+                remote.refresh()
+            except Exception as e:
+                print("github check failed:", e, flush=True)
         try:
             now = time.time()
             today = NE.eastern_today()
@@ -290,14 +384,26 @@ def poll_loop():
                 src["mp"] = D.fetch_moneypuck(int(str(src["season"])[:4]))
                 src["sagarin"], src["sag_home"], src["sag_date"] = D.fetch_sagarin(src["teams"])
                 last["slow"] = now
-            key = fingerprint(src)
-            if key != last_key:
-                view = build_view(src)
-                state.store(view=view)
-                log_picks(pick_rows(view), PICKS_FILE)
-                last_key = key
+            rv = remote.view if REMOTE and remote.alive() else None
+            if rv is not None:
+                # GitHub's simulations, with tonight's scores from here between its builds
+                if shown != rv[1]:
+                    shown = rv[1]
+                    when = datetime.fromisoformat(rv[1]).astimezone().replace(tzinfo=None)
+                    state.store(view=with_scores(rv[0], src), when=when, source="GitHub")
+                else:
+                    state.store(view=with_scores(rv[0], src))
+                last_key = None          # GitHub goes quiet: simulate here at once
             else:
-                state.store()
+                shown = None
+                key = fingerprint(src)
+                if key != last_key:
+                    view = build_view(src)
+                    state.store(view=view, source="this PC (GitHub delayed)" if REMOTE else "this PC")
+                    log_picks(pick_rows(view), PICKS_FILE)
+                    last_key = key
+                else:
+                    state.store()
         except Exception as exc:
             traceback.print_exc()
             state.store(error=str(exc))
@@ -1109,7 +1215,9 @@ def render_page(active, fn, **kw):
         s = str(v["season"])
         meta = f"{s[:4]}&ndash;{s[6:]} season &middot; {v['sim']['n']:,} simulations"
     t = lambda d: d.strftime("%I:%M:%S %p").lstrip("0") if d else "&ndash;"
-    return PAGE.format(css=CSS, body=body, meta=meta, error=err, refresh=PAGE_REFRESH, updated=t(updated), checked=t(checked),
+    src = state.source
+    return PAGE.format(css=CSS, body=body, meta=meta, error=err, refresh=PAGE_REFRESH,
+                       updated=t(updated) + (f" on {esc(src)}" if src else ""), checked=t(checked),
                        **{f"a_{k}": ("active" if active == k else "") for k in ("odds", "tonight", "bracket", "power")})
 
 

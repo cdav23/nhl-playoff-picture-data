@@ -13,6 +13,10 @@ morning's standings and checked off as games finish.
 Each run first checks the NHL scoreboard and does the full build only when a
 game is live, a game changed state since the last run, or the day's first
 build after 6 AM Eastern hasn't happened yet (--force always builds).
+
+Each build also publishes the predictor's full view (view_nhl.json.gz, packed
+by viewcodec), its Track Record log (picks.json) and status.json beside the
+feed, which the NHL '26 web app shows instead of simulating on its own PC.
 """
 
 import argparse
@@ -21,6 +25,7 @@ import importlib.util
 import json
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -169,6 +174,7 @@ def build(args):
         print("Sagarin unavailable:", e)
         src["sagarin"], src["sag_home"], src["sag_date"] = {}, None, ""
     v = NP.build_view(src)
+    publish_view(NP, v)
     sim, games, recs = v["sim"], v["games"], v["rec"]
     season_obj = S.Season(teams, games, v["ratings"], v["home"], v["mu"], v["lines"], v["live"], NP.back_to_backs(games))
 
@@ -262,6 +268,32 @@ def build(args):
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     print(f"{day}: {len(out['games'])} games, {len(out['clinch'])} scenarios -> {args.out} ({Path(args.out).stat().st_size // 1024} KB)")
+
+
+def publish_view(NP, v):
+    """The web app's view and Track Record log, next to the feed. The log is
+    carried from the last published copy, so a failed lookup stops the run."""
+    import urllib.error
+    VC, out = NP.VC, FEED.parent
+    out.mkdir(parents=True, exist_ok=True)
+    sha = VC.heads().get("feed")
+    prior = b"{}"
+    seed = HERE / "nhl-predictor" / "data" / "picks_seed.json"
+    try:
+        prior = VC.at(sha, "picks.json") if sha else seed.read_bytes()
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        prior = seed.read_bytes() if seed.exists() else b"{}"
+    picks = out / "picks.json"
+    picks.write_bytes(prior)
+    NP.log_picks(NP.pick_rows(v), picks)
+    blob = VC.dumps({k: x for k, x in v.items() if k != "rec"})      # the PC rebuilds the standings records
+    (out / "view_nhl.json.gz").write_bytes(blob)
+    built = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    status = {"v": 1, "built": built, "views": {"nhl": {"built": built, "sims": v["sim"]["n"]}}, "picks": ["nhl"]}
+    (out / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    print(f"view {len(blob) // 1024} KB, picks {len(json.loads(picks.read_text(encoding='utf-8')))}", flush=True)
 
 
 if __name__ == "__main__":
