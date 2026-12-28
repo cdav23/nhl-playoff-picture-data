@@ -1,6 +1,6 @@
 {
  "states": {
-  "2026020619": "PRE",
+  "2026020619": "LIVE",
   "2026020620": "FUT",
   "2026020621": "FUT",
   "2026020622": "FUT",
@@ -9,5 +9,5 @@
   "2026020625": "FUT"
  },
  "last_full": "2026-12-28",
- "inputs": "a3739fc7fe0b1d3bf6e010a74a04af7be1b38ac1"
+ "inputs": "afad5805ec7a5aeacdc3bfbc626c8bc072ef2fed"
 }
