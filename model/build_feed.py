@@ -96,9 +96,11 @@ def main():
         write_state(g)
         print("BUILD=0")
         return
-    t0 = time.time()
+    t0, hour, day = time.time(), time.localtime().tm_hour, E.eastern_today()
     build(args)
-    g["last_full"] = E.eastern_today()
+    # only a build started after the morning hour counts as the morning build
+    if hour >= MORNING_HOUR:
+        g["last_full"] = day
     write_state(g)
     print(f"built in {time.time() - t0:.0f} s")
     print("BUILD=1")
